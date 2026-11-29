@@ -1,11 +1,11 @@
-﻿using FastFoodMcp.Extensions;
-using FastFoodMcp.Tools;
+using FastFoodMcp.Extensions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Protocol;
 
 var builder = Host.CreateApplicationBuilder(args);
+builder.Logging.ClearProviders();
 builder.Logging.AddConsole(consoleLogOptions =>
 {
     // Configure all logs to go to stderr
@@ -22,5 +22,6 @@ builder.Services
         };
     })
     .WithStdioServerTransport()
-    .WithToolsFromAssembly(typeof(ErrorTools).Assembly);
-await builder.Build().RunAsync();
+    .WithFastFoodTools();
+using var host = builder.Build();
+await host.RunAsync();

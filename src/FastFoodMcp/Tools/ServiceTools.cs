@@ -1,9 +1,7 @@
 using System.ComponentModel;
 using FastFoodMcp.Infra;
 using FastFoodMcp.Models;
-using FastFoodMcpBase.Models;
 using Microsoft.Extensions.Logging;
-using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
 namespace FastFoodMcp.Tools;
@@ -26,10 +24,11 @@ public class ServiceTools
     /// <summary>
     /// Gets detailed information about a service.
     /// </summary>
-    [McpServerTool(UseStructuredContent = true), Description("Fetch a service's metadata")]
+    [McpServerTool(Name = "get_service", UseStructuredContent = true, ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false), Description("Fetch a service's metadata")]
     public GetServiceResponse GetService(
         [Description("The name of the service to retrieve information for")] string name)
     {
+        ToolErrors.RequireText(name, nameof(name));
         _logger.LogInformation("GetService called for: {Name}", name);
 
         var services = _systemStore.Data.Services;
@@ -50,38 +49,23 @@ public class ServiceTools
             return MapToResponse(entry.Key, entry.Value);
         }
 
-        // Not found - provide suggestions
-        var suggestions = FuzzyMatcher.FindTopMatches(
-            name,
-            services.Keys,
-            k => k,
-            topN: 3
-        );
-
-        var suggestionText = suggestions.Any()
-            ? $" Did you mean: {string.Join(", ", suggestions.Select(s => s.Item))}?"
-            : "";
-
-        return new GetServiceResponse
-        {
-            Name = name,
-            Description = $"Service '{name}' not found.{suggestionText}",
-            Owners = new List<string>(),
-            Repo = null,
-            Language = null,
-            DependsOn = new List<string>(),
-            Api = new List<ApiEndpoint>()
-        };
+        throw ToolErrors.NotFound("Service", name, services.Keys);
     }
 
     /// <summary>
     /// Lists service dependencies (inbound or outbound).
     /// </summary>
-    [McpServerTool(UseStructuredContent = true), Description("List a service's inbound/outbound dependencies")]
+    [McpServerTool(Name = "list_dependencies", UseStructuredContent = true, ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false), Description("List a service's inbound/outbound dependencies")]
     public List<DependencyItem> ListDependencies(
         [Description("The name of the service")] string name,
         [Description("Direction: 'inbound' (services that depend on this) or 'outbound' (services this depends on)")] string direction = "outbound")
     {
+        ToolErrors.RequireText(name, nameof(name));
+        ToolErrors.RequireText(direction, nameof(direction));
+        if (!direction.Equals("inbound", StringComparison.OrdinalIgnoreCase) &&
+            !direction.Equals("outbound", StringComparison.OrdinalIgnoreCase))
+            throw new ExpectedToolException("'direction' must be 'inbound' or 'outbound'.");
+
         _logger.LogInformation("ListDependencies called for: {Name}, direction: {Direction}", 
             name, direction);
 
@@ -96,8 +80,7 @@ public class ServiceTools
             
             if (entry.Value == null)
             {
-                _logger.LogWarning("Service not found: {Name}", name);
-                return new List<DependencyItem>();
+                throw ToolErrors.NotFound("Service", name, services.Keys);
             }
             serviceName = entry.Key;
         }
@@ -107,34 +90,29 @@ public class ServiceTools
             // Return services this service depends on
             return services[serviceName].DependsOn
                 .Select(depName => new DependencyItem { Name = depName })
-                .OrderBy(d => d.Name)
+                .OrderBy(d => d.Name, StringComparer.Ordinal)
                 .ToList();
         }
-        else if (direction.Equals("inbound", StringComparison.OrdinalIgnoreCase))
+        else
         {
             // Return services that depend on this service
             return services
                 .Where(kvp => kvp.Value.DependsOn.Contains(serviceName, StringComparer.OrdinalIgnoreCase))
                 .Select(kvp => new DependencyItem { Name = kvp.Key })
-                .OrderBy(d => d.Name)
+                .OrderBy(d => d.Name, StringComparer.Ordinal)
                 .ToList();
-        }
-        else
-        {
-            throw new McpProtocolException(
-                $"Invalid direction '{direction}'. Must be 'inbound' or 'outbound'.",
-                McpErrorCode.InvalidParams);
         }
     }
 
     /// <summary>
     /// Finds API endpoints for a service.
     /// </summary>
-    [McpServerTool(UseStructuredContent = true), Description("List API endpoints for a service")]
+    [McpServerTool(Name = "find_endpoint", UseStructuredContent = true, ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false), Description("List API endpoints for a service")]
     public List<EndpointResult> FindEndpoint(
         [Description("The name of the service")] string name,
         [Description("Optional path filter to search for (partial match)")] string? path = null)
     {
+        ToolErrors.RequireText(name, nameof(name));
         _logger.LogInformation("FindEndpoint called for: {Name}, path: {Path}", 
             name, path);
 
@@ -149,8 +127,7 @@ public class ServiceTools
 
             if (entry.Value == null)
             {
-                _logger.LogWarning("Service not found: {Name}", name);
-                return new List<EndpointResult>();
+                throw ToolErrors.NotFound("Service", name, services.Keys);
             }
             service = entry.Value;
         }
@@ -173,18 +150,19 @@ public class ServiceTools
                 Auth = e.Auth,
                 Examples = new List<string>() // Could be populated from examples if available
             })
-            .OrderBy(e => e.Path)
-            .ThenBy(e => e.Method)
+            .OrderBy(e => e.Path, StringComparer.Ordinal)
+            .ThenBy(e => e.Method, StringComparer.Ordinal)
             .ToList();
     }
 
     /// <summary>
     /// Gets owner/team information for a service.
     /// </summary>
-    [McpServerTool(UseStructuredContent = true), Description("Get owning team and contact info for a service")]
+    [McpServerTool(Name = "service_owner", UseStructuredContent = true, ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false), Description("Get owning team and contact info for a service")]
     public ServiceOwnerResponse ServiceOwner(
         [Description("The name of the service")] string name)
     {
+        ToolErrors.RequireText(name, nameof(name));
         _logger.LogInformation("ServiceOwner called for: {Name}", name);
 
         var data = _systemStore.Data;
@@ -198,14 +176,7 @@ public class ServiceTools
 
             if (entry.Value == null)
             {
-                _logger.LogWarning("Service not found: {Name}", name);
-                return new ServiceOwnerResponse
-                {
-                    Team = $"Service '{name}' not found.",
-                    Slack = null,
-                    Pager = null,
-                    Runbook = null
-                };
+                throw ToolErrors.NotFound("Service", name, data.Services.Keys);
             }
             service = entry.Value;
         }
@@ -213,14 +184,7 @@ public class ServiceTools
         // Get first owner
         if (service.Owners.Count == 0)
         {
-            _logger.LogWarning("Service {Name} has no owners", name);
-            return new ServiceOwnerResponse
-            {
-                Team = $"Service '{name}' has no owners defined.",
-                Slack = null,
-                Pager = null,
-                Runbook = null
-            };
+            throw new ExpectedToolException($"Service '{name}' has no owners defined.");
         }
 
         var ownerKey = service.Owners[0];

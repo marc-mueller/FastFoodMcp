@@ -5,6 +5,11 @@ on:
     branches: [ main ]
     paths:
       - 'src/FastFoodMcpStdio/**'
+      - 'src/FastFoodMcp/**'
+      - 'src/FastFoodMcpHttp/**'
+      - 'tests/**'
+      - 'data/**'
+      - 'global.json'
       - '.github/workflows/publish-stdio-image.yml'
   workflow_dispatch:
 
@@ -25,15 +30,18 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Restore
+        run: dotnet restore
+
+      - name: Test
+        run: dotnet test --configuration Release --no-restore
+
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Restore
-        run: dotnet restore
 
       - name: Publish container image (stdio)
         run: >-

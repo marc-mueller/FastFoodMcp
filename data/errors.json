@@ -1,7 +1,7 @@
 {
   "E2145": {
     "title": "JWT token expired",
-    "services": ["gateway", "usersvc"],
+    "services": ["reverse-proxy", "frontend-pos"],
     "severity": "medium",
     "messagePatterns": ["ExpiredJwtException", "token exp"],
     "causes": ["Client clock skew", "Short token TTL"],
@@ -16,7 +16,7 @@
   },
   "P5001": {
     "title": "Payments: gateway timeout",
-    "services": ["paymentsvc"],
+    "services": ["finance-service"],
     "severity": "high",
     "messagePatterns": ["GatewayTimeout", "HTTP 504"],
     "causes": ["Upstream latency", "Circuit breaker open"],
@@ -29,7 +29,7 @@
   },
   "R7002": {
     "title": "Dapr Redis connection failed: service name mismatch",
-    "services": ["kitchenservice", "orderservice", "paymentservice", "inventoryservice", "gateway"],
+    "services": ["kitchen-service", "order-service", "order-actors", "state.redis"],
     "severity": "high",
     "messagePatterns": [
       "Failed to init component .*\\(pubsub\\.redis\\/v1\\)",

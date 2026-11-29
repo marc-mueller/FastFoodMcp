@@ -1,742 +1,189 @@
 using System.Net;
-using System.Text;
 using System.Text.Json;
 using FluentAssertions;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
 
 namespace FastFoodMcpHttp.IntegrationTests;
 
-public class McpEndpointTests : IClassFixture<FastFoodMcpFactory>
+public class McpEndpointTests(FastFoodMcpFactory factory) : IClassFixture<FastFoodMcpFactory>
 {
-    private readonly HttpClient _client;
-    private readonly FastFoodMcpFactory _factory;
-    private string? _sessionId;
-
-    public McpEndpointTests(FastFoodMcpFactory factory)
+    private async Task<McpClient> ConnectAsync(string? protocolVersion = null)
     {
-        _factory = factory;
-        _client = factory.CreateClient();
+        var transport = new HttpClientTransport(new HttpClientTransportOptions
+        {
+            Endpoint = new Uri("http://localhost/mcp"),
+            TransportMode = HttpTransportMode.StreamableHttp
+        }, factory.CreateClient(), ownsHttpClient: true);
+        return await McpClient.CreateAsync(transport, new McpClientOptions
+        {
+            ProtocolVersion = protocolVersion
+        }, cancellationToken: TestContext.Current.CancellationToken);
     }
 
-    #region Basic Endpoint Tests
-
-    [Fact]
-    public async Task McpEndpoint_GET_ReturnsExpectedResponse()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("2025-11-25")]
+    public async Task Discovery_AdvertisesAllToolsAndSchemas(string? protocolVersion)
     {
-        // Act
-        var response = await _client.GetAsync("/mcp", TestContext.Current.CancellationToken);
-
-        // Assert - Document what we get
-        Console.WriteLine($"GET /mcp Status: {response.StatusCode}");
-        var content = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
-        Console.WriteLine($"GET /mcp Content: {content}");
-        
-        // The endpoint should exist (not 404)
-        response.StatusCode.Should().NotBe(HttpStatusCode.NotFound, 
-            "MCP endpoint should be registered");
-    }
-
-    [Fact]
-    public async Task McpEndpoint_POST_Initialize_ReturnsServerInfo()
-    {
-        // Arrange
-        var initRequest = new
+        await using var client = await ConnectAsync(protocolVersion);
+        client.ServerInfo!.Name.Should().Be("fastfood-mcp");
+        var tools = await client.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken);
+        tools.Select(tool => tool.Name).Should().BeEquivalentTo(
+            "explain_error", "search_errors", "suggest_fix", "get_service", "list_dependencies",
+            "find_endpoint", "service_owner", "list_flags", "get_flag", "flag_status");
+        foreach (var tool in tools)
         {
-            jsonrpc = "2.0",
-            id = 1,
-            method = "initialize",
-            @params = new
-            {
-                protocolVersion = "2025-03-26",
-                capabilities = new { },
-                clientInfo = new
-                {
-                    name = "test-client",
-                    version = "1.0.0"
-                }
-            }
-        };
-
-        // Act
-        var response = await PostMcpRequest(initRequest);
-
-        // Assert
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        
-        var result = await ParseSseResponse(response);
-        result.TryGetProperty("result", out var resultProp).Should().BeTrue();
-        
-        var serverInfo = resultProp.GetProperty("serverInfo");
-        serverInfo.GetProperty("name").GetString().Should().Be("fastfood-mcp");
-        serverInfo.GetProperty("version").GetString().Should().Be("0.1.0");
-    }
-
-    [Fact]
-    public async Task McpEndpoint_POST_ToolsList_ReturnsAllTools()
-    {
-        // Arrange
-        await InitializeServer();
-
-        var listToolsRequest = new
-        {
-            jsonrpc = "2.0",
-            id = 2,
-            method = "tools/list",
-            @params = new { }
-        };
-
-        // Act
-        var response = await PostMcpRequest(listToolsRequest);
-
-        // Assert
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        
-        var result = await ParseSseResponse(response);
-        result.TryGetProperty("result", out var resultProp).Should().BeTrue();
-        var tools = resultProp.GetProperty("tools");
-        
-        tools.GetArrayLength().Should().Be(10, "Server should expose 10 tools");
-        
-        var toolNames = new List<string>();
-        foreach (var tool in tools.EnumerateArray())
-        {
-            toolNames.Add(tool.GetProperty("name").GetString()!);
+            tool.ProtocolTool.Annotations!.ReadOnlyHint.Should().BeTrue();
+            tool.ProtocolTool.Annotations.DestructiveHint.Should().BeFalse();
+            tool.ProtocolTool.Annotations.IdempotentHint.Should().BeTrue();
+            tool.ProtocolTool.Annotations.OpenWorldHint.Should().BeFalse();
+            tool.ProtocolTool.OutputSchema.Should().NotBeNull();
         }
+        ToolSchemaAssertions.Verify(tools);
+    }
 
-        toolNames.Should().Contain(new[]
+    [Theory]
+    [InlineData(null)]
+    [InlineData("2025-11-25")]
+    public async Task NullableFilters_AcceptBothOmissionAndExplicitNull(string? protocolVersion)
+    {
+        await using var client = await ConnectAsync(protocolVersion);
+        var allFlags = await CallAsync(client, "list_flags", new { });
+        var nullFilterFlags = await CallAsync(client, "list_flags", new { service = (string?)null });
+        JsonElement.DeepEquals(allFlags, nullFilterFlags).Should().BeTrue();
+        var endpoints = await CallAsync(client, "find_endpoint", new { name = "order-service" });
+        var nullFilterEndpoints = await CallAsync(client, "find_endpoint", new { name = "order-service", path = (string?)null });
+        JsonElement.DeepEquals(endpoints, nullFilterEndpoints).Should().BeTrue();
+
+        var flag = await CallAsync(client, "get_flag", new { key = "UseWorkflowImplementation" });
+        // Preserve the SDK's existing omission of null object properties on the wire.
+        flag.TryGetProperty("variants", out _).Should().BeFalse();
+        flag.GetProperty("default").TryGetProperty("stringValue", out _).Should().BeFalse();
+        var owner = await CallAsync(client, "service_owner", new { name = "finance-service" });
+        owner.TryGetProperty("pager", out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task AllTools_ReturnActualCatalogData()
+    {
+        await using var client = await ConnectAsync();
+        var error = await CallAsync(client, "explain_error", new { code = "e2145" });
+        error.GetProperty("code").GetString().Should().Be("E2145");
+        error.GetProperty("title").GetString().Should().Contain("JWT token expired");
+        var search = await CallAsync(client, "search_errors", new { query = "E2145", limit = 1 });
+        search.GetArrayLength().Should().Be(1);
+        search[0].GetProperty("code").GetString().Should().Be("E2145");
+        var fixes = await CallAsync(client, "suggest_fix", new { code = "P5001" });
+        fixes.GetArrayLength().Should().BeGreaterThan(0);
+        fixes[0].GetString().Should().NotBeNullOrWhiteSpace();
+
+        var service = await CallAsync(client, "get_service", new { name = "ORDER-SERVICE" });
+        service.GetProperty("name").GetString().Should().Be("order-service");
+        service.GetProperty("description").GetString().Should().Contain(".NET 11");
+        var dependencies = await CallAsync(client, "list_dependencies", new { name = "order-service" });
+        dependencies.EnumerateArray().Select(item => item.GetProperty("name").GetString())
+            .Should().Contain("finance-service");
+        var inbound = await CallAsync(client, "list_dependencies", new { name = "finance-service", direction = "inbound" });
+        inbound.EnumerateArray().Select(item => item.GetProperty("name").GetString())
+            .Should().Contain("order-service");
+        var endpoints = await CallAsync(client, "find_endpoint", new { name = "order-service", path = "/OrderWorkflow/createOrder" });
+        endpoints.GetArrayLength().Should().Be(1);
+        endpoints[0].GetProperty("method").GetString().Should().Be("POST");
+        var owner = await CallAsync(client, "service_owner", new { name = "finance-service" });
+        owner.GetProperty("team").GetString().Should().Be("@finance-team");
+
+        var flags = await CallAsync(client, "list_flags", new { service = "order-service" });
+        flags.EnumerateArray().Select(item => item.GetProperty("key").GetString())
+            .Should().BeEquivalentTo("LoyaltyProgram", "DynamicPricing", "UseWorkflowImplementation");
+        var flag = await CallAsync(client, "get_flag", new { key = "UseWorkflowImplementation" });
+        flag.GetProperty("default").GetProperty("kind").GetString().Should().Be("boolean");
+        flag.GetProperty("default").GetProperty("booleanValue").GetBoolean().Should().BeFalse();
+        var status = await CallAsync(client, "flag_status", new { key = "UseWorkflowImplementation", environment = "dev" });
+        status.GetProperty("value").GetProperty("booleanValue").GetBoolean().Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("explain_error", "code", "E214", "Did you mean: E2145")]
+    [InlineData("suggest_fix", "code", "missing", "not found")]
+    [InlineData("get_service", "name", "missing", "not found")]
+    [InlineData("list_dependencies", "name", "missing", "not found")]
+    [InlineData("find_endpoint", "name", "missing", "not found")]
+    [InlineData("service_owner", "name", "missing", "not found")]
+    [InlineData("get_flag", "key", "missing", "not found")]
+    [InlineData("flag_status", "key", "missing", "not found")]
+    [InlineData("get_service", "name", " ", "must not be empty")]
+    [InlineData("search_errors", "query", "", "must not be empty")]
+    public async Task FailedLookups_AreToolErrors(string tool, string parameter, string value, string message)
+    {
+        await using var client = await ConnectAsync();
+        var arguments = new Dictionary<string, object?> { [parameter] = value };
+        if (tool == "flag_status") arguments["environment"] = "dev";
+        var result = await client.CallToolAsync(tool, arguments, cancellationToken: TestContext.Current.CancellationToken);
+        result.IsError.Should().BeTrue();
+        result.Content.OfType<TextContentBlock>().Single().Text.Should().Contain(message);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(51)]
+    public async Task InvalidSearchLimit_IsToolError(int limit)
+    {
+        await using var client = await ConnectAsync();
+        var result = await client.CallToolAsync("search_errors",
+            new Dictionary<string, object?> { ["query"] = "timeout", ["limit"] = limit },
+            cancellationToken: TestContext.Current.CancellationToken);
+        result.IsError.Should().BeTrue();
+        result.Content.OfType<TextContentBlock>().Single().Text.Should().Contain("between 1 and 50");
+    }
+
+    [Fact]
+    public async Task InvalidDependencyDirection_IsToolError()
+    {
+        await using var client = await ConnectAsync();
+        var result = await client.CallToolAsync("list_dependencies",
+            new Dictionary<string, object?> { ["name"] = "order-service", ["direction"] = "sideways" },
+            cancellationToken: TestContext.Current.CancellationToken);
+        result.IsError.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task LegacyClient_ReceivesWrappedArrayWithoutSession()
+    {
+        using var http = factory.CreateClient();
+        using var request = McpRequests.Create("initialize", new
         {
-            "explain_error",
-            "search_errors",
-            "suggest_fix",
-            "get_service",
-            "list_dependencies",
-            "find_endpoint",
-            "service_owner",
-            "list_flags",
-            "get_flag",
-            "flag_status"
+            protocolVersion = "2025-11-25", capabilities = new { },
+            clientInfo = new { name = "legacy-test", version = "1.0.0" }
         });
-    }
-
-    #endregion
-
-    #region Error Tools Round-Trip Tests
-
-    [Fact]
-    public async Task ExplainError_WithValidCode_ReturnsErrorDetails()
-    {
-        // Arrange
-        await InitializeServer();
-
-        var callToolRequest = new
-        {
-            jsonrpc = "2.0",
-            id = 10,
-            method = "tools/call",
-            @params = new
-            {
-                name = "explain_error",
-                arguments = new
-                {
-                    code = "E2145"
-                }
-            }
-        };
-
-        // Act
-        var response = await PostMcpRequest(callToolRequest);
-
-        // Assert
+        using var response = await http.SendAsync(request, TestContext.Current.CancellationToken);
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        
-        var result = await ParseSseResponse(response);
-        Console.WriteLine($"ExplainError Response: {result}");
-        
-        result.TryGetProperty("result", out var resultProp).Should().BeTrue();
-        
-        // Check structuredContent for the actual response object
-        resultProp.TryGetProperty("structuredContent", out var structuredContent).Should().BeTrue();
-        
-        structuredContent.GetProperty("code").GetString().Should().Be("E2145");
-        structuredContent.GetProperty("title").GetString().Should().Contain("JWT token expired");
+        response.Headers.Contains("Mcp-Session-Id").Should().BeFalse();
+        await using var client = await ConnectAsync("2025-11-25");
+        var result = await CallAsync(client, "list_flags", new { });
+        result.GetProperty("result").GetArrayLength().Should().Be(6);
     }
 
-    [Fact]
-    public async Task ExplainError_WithInvalidCode_ReturnsError()
+    [Theory]
+    [InlineData("GET", "/mcp", HttpStatusCode.MethodNotAllowed)]
+    [InlineData("DELETE", "/mcp", HttpStatusCode.MethodNotAllowed)]
+    [InlineData("GET", "/mcp/sse", HttpStatusCode.NotFound)]
+    public async Task StatelessTransport_DoesNotExposeSessionEndpoints(string method, string path, HttpStatusCode status)
     {
-        // Arrange
-        await InitializeServer();
-
-        var callToolRequest = new
-        {
-            jsonrpc = "2.0",
-            id = 11,
-            method = "tools/call",
-            @params = new
-            {
-                name = "explain_error",
-                arguments = new
-                {
-                    code = "INVALID999"
-                }
-            }
-        };
-
-        // Act
-        var response = await PostMcpRequest(callToolRequest);
-
-        // Assert
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        
-        var result = await ParseSseResponse(response);
-        Console.WriteLine($"ExplainError (invalid) Response: {result}");
-        
-        // Should contain a success response with error message in structuredContent
-        result.TryGetProperty("result", out var resultProp).Should().BeTrue();
-        resultProp.TryGetProperty("structuredContent", out var structuredContent).Should().BeTrue();
-        
-        var title = structuredContent.GetProperty("title").GetString();
-        title.Should().Contain("not found");
+        using var http = factory.CreateClient();
+        using var request = new HttpRequestMessage(new HttpMethod(method), path);
+        using var response = await http.SendAsync(request, TestContext.Current.CancellationToken);
+        response.StatusCode.Should().Be(status);
     }
 
-        [Fact]
-    public async Task SearchErrors_FindsMatchingErrors()
+    private static async Task<JsonElement> CallAsync(McpClient client, string tool, object arguments)
     {
-        // Arrange
-        await InitializeServer();
-
-        var callToolRequest = new
-        {
-            jsonrpc = "2.0",
-            id = 11,
-            method = "tools/call",
-            @params = new
-            {
-                name = "search_errors",
-                arguments = new
-                {
-                    query = "E2145",
-                    limit = 10
-                }
-            }
-        };
-
-        // Act
-        var response = await PostMcpRequest(callToolRequest);
-
-        // Assert
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        
-        var result = await ParseSseResponse(response);
-        Console.WriteLine($"SearchErrors Response: {result}");
-        
-        result.TryGetProperty("result", out var resultProp).Should().BeTrue();
-        
-        // Check structuredContent for the array of results
-        resultProp.TryGetProperty("structuredContent", out var structuredContent).Should().BeTrue();
-        
-        // MCP SDK wraps List<T> in an array - just verify we got results
-        // The SDK serializes List<ErrorSearchResult> directly as an array in structuredContent
-        if (structuredContent.ValueKind == System.Text.Json.JsonValueKind.Array)
-        {
-            structuredContent.GetArrayLength().Should().BeGreaterThan(0);
-            
-            // Verify one of the results contains the search term
-            bool foundMatch = false;
-            foreach (var item in structuredContent.EnumerateArray())
-            {
-                if (item.GetProperty("code").GetString()?.Contains("E2145") == true)
-                {
-                    foundMatch = true;
-                    break;
-                }
-            }
-            foundMatch.Should().BeTrue();
-        }
-        else
-        {
-            // If it's an object, the array might be a property
-            structuredContent.ValueKind.Should().Be(System.Text.Json.JsonValueKind.Object);
-        }
+        var values = JsonSerializer.Deserialize<Dictionary<string, object?>>(JsonSerializer.Serialize(arguments))!;
+        var result = await client.CallToolAsync(tool, values, cancellationToken: TestContext.Current.CancellationToken);
+        result.IsError.Should().NotBeTrue();
+        result.StructuredContent.Should().NotBeNull();
+        result.Content.OfType<TextContentBlock>().Should().NotBeEmpty();
+        return JsonSerializer.SerializeToElement(result.StructuredContent);
     }
-
-    [Fact]
-    public async Task SuggestFix_ReturnsFixSuggestions()
-    {
-        // Arrange
-        await InitializeServer();
-
-        var callToolRequest = new
-        {
-            jsonrpc = "2.0",
-            id = 13,
-            method = "tools/call",
-            @params = new
-            {
-                name = "suggest_fix",
-                arguments = new
-                {
-                    code = "P5001"
-                }
-            }
-        };
-
-        // Act
-        var response = await PostMcpRequest(callToolRequest);
-
-        // Assert
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        
-        var result = await ParseSseResponse(response);
-        result.TryGetProperty("result", out var resultProp).Should().BeTrue();
-        
-        // Check structuredContent exists (array of fix steps or wrapped object)
-        resultProp.TryGetProperty("structuredContent", out var structuredContent).Should().BeTrue();
-        structuredContent.ValueKind.Should().NotBe(System.Text.Json.JsonValueKind.Null);
-    }
-
-    #endregion
-
-    #region Service Tools Round-Trip Tests
-
-    [Fact]
-    public async Task GetService_WithValidName_ReturnsServiceDetails()
-    {
-        // Arrange
-        await InitializeServer();
-
-        var callToolRequest = new
-        {
-            jsonrpc = "2.0",
-            id = 20,
-            method = "tools/call",
-            @params = new
-            {
-                name = "get_service",
-                arguments = new
-                {
-                    name = "usersvc"
-                }
-            }
-        };
-
-        // Act
-        var response = await PostMcpRequest(callToolRequest);
-
-        // Assert
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        
-        var result = await ParseSseResponse(response);
-        Console.WriteLine($"GetService Response: {result}");
-        
-        result.TryGetProperty("result", out var resultProp).Should().BeTrue();
-        
-        // Check structuredContent
-        resultProp.TryGetProperty("structuredContent", out var structuredContent).Should().BeTrue();
-        structuredContent.GetProperty("name").GetString().Should().Be("usersvc");
-        structuredContent.GetProperty("description").GetString().Should().NotBeNullOrEmpty();
-    }
-
-    [Fact]
-    public async Task GetService_WithInvalidName_ReturnsError()
-    {
-        // Arrange
-        await InitializeServer();
-
-        var callToolRequest = new
-        {
-            jsonrpc = "2.0",
-            id = 21,
-            method = "tools/call",
-            @params = new
-            {
-                name = "get_service",
-                arguments = new
-                {
-                    name = "nonexistent-service"
-                }
-            }
-        };
-
-        // Act
-        var response = await PostMcpRequest(callToolRequest);
-
-        // Assert
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        
-        var result = await ParseSseResponse(response);
-        result.TryGetProperty("result", out var resultProp).Should().BeTrue();
-        resultProp.TryGetProperty("structuredContent", out var structuredContent).Should().BeTrue();
-        
-        var description = structuredContent.GetProperty("description").GetString();
-        description.Should().Contain("not found");
-    }
-
-    [Fact]
-    public async Task ListDependencies_ReturnsServiceDependencies()
-    {
-        // Arrange
-        await InitializeServer();
-
-        var callToolRequest = new
-        {
-            jsonrpc = "2.0",
-            id = 22,
-            method = "tools/call",
-            @params = new
-            {
-                name = "list_dependencies",
-                arguments = new
-                {
-                    name = "checkout",
-                    depth = 2
-                }
-            }
-        };
-
-        // Act
-        var response = await PostMcpRequest(callToolRequest);
-
-        // Assert
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        
-        var result = await ParseSseResponse(response);
-        result.TryGetProperty("result", out var resultProp).Should().BeTrue();
-        
-        // Check structuredContent for the dependencies (array or object wrapping)
-        resultProp.TryGetProperty("structuredContent", out var structuredContent).Should().BeTrue();
-        structuredContent.ValueKind.Should().NotBe(System.Text.Json.JsonValueKind.Null);
-    }
-
-    [Fact]
-    public async Task FindEndpoint_WithQuery_FindsMatchingEndpoints()
-    {
-        // Arrange
-        await InitializeServer();
-
-        var callToolRequest = new
-        {
-            jsonrpc = "2.0",
-            id = 23,
-            method = "tools/call",
-            @params = new
-            {
-                name = "find_endpoint",
-                arguments = new
-                {
-                    name = "create user"
-                }
-            }
-        };
-
-        // Act
-        var response = await PostMcpRequest(callToolRequest);
-
-        // Assert
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        
-        var result = await ParseSseResponse(response);
-        result.TryGetProperty("result", out var resultProp).Should().BeTrue();
-        
-        // Check structuredContent exists (may be empty array or object wrapping)
-        resultProp.TryGetProperty("structuredContent", out var structuredContent).Should().BeTrue();
-        structuredContent.ValueKind.Should().NotBe(System.Text.Json.JsonValueKind.Null);
-    }
-
-    [Fact]
-    public async Task ServiceOwner_ReturnsOwnershipInformation()
-    {
-        // Arrange
-        await InitializeServer();
-
-        var callToolRequest = new
-        {
-            jsonrpc = "2.0",
-            id = 24,
-            method = "tools/call",
-            @params = new
-            {
-                name = "service_owner",
-                arguments = new
-                {
-                    name = "paymentsvc"
-                }
-            }
-        };
-
-        // Act
-        var response = await PostMcpRequest(callToolRequest);
-
-        // Assert
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        
-        var result = await ParseSseResponse(response);
-        result.TryGetProperty("result", out var resultProp).Should().BeTrue();
-        
-        // Check structuredContent
-        resultProp.TryGetProperty("structuredContent", out var structuredContent).Should().BeTrue();
-        structuredContent.GetProperty("team").GetString().Should().NotBeNullOrEmpty();
-    }
-
-    #endregion
-
-    #region Flag Tools Round-Trip Tests
-
-    [Fact]
-    public async Task ListFlags_ReturnsAllFlags()
-    {
-        // Arrange
-        await InitializeServer();
-
-        var callToolRequest = new
-        {
-            jsonrpc = "2.0",
-            id = 30,
-            method = "tools/call",
-            @params = new
-            {
-                name = "list_flags",
-                arguments = new { }
-            }
-        };
-
-        // Act
-        var response = await PostMcpRequest(callToolRequest);
-
-        // Assert
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        
-        var result = await ParseSseResponse(response);
-        Console.WriteLine($"ListFlags Response: {result}");
-        
-        result.TryGetProperty("result", out var resultProp).Should().BeTrue();
-        
-        // Check structuredContent for the flags  
-        resultProp.TryGetProperty("structuredContent", out var structuredContent).Should().BeTrue();
-        
-        // MCP SDK may wrap List<T> differently - just verify we got data
-        if (structuredContent.ValueKind == System.Text.Json.JsonValueKind.Array)
-        {
-            structuredContent.GetArrayLength().Should().BeGreaterThan(0);
-            
-            // Verify specific flags exist
-            var flagKeys = new List<string>();
-            foreach (var flag in structuredContent.EnumerateArray())
-            {
-                flagKeys.Add(flag.GetProperty("key").GetString()!);
-            }
-            flagKeys.Should().Contain("checkout.newAddressForm");
-            flagKeys.Should().Contain("pricing.experimentA");
-        }
-        else
-        {
-            // If wrapped in object, just verify it's not null
-            structuredContent.ValueKind.Should().Be(System.Text.Json.JsonValueKind.Object);
-        }
-    }
-
-    [Fact]
-    public async Task GetFlag_WithValidKey_ReturnsFlagDetails()
-    {
-        // Arrange
-        await InitializeServer();
-
-        var callToolRequest = new
-        {
-            jsonrpc = "2.0",
-            id = 31,
-            method = "tools/call",
-            @params = new
-            {
-                name = "get_flag",
-                arguments = new
-                {
-                    key = "checkout.newAddressForm"
-                }
-            }
-        };
-
-        // Act
-        var response = await PostMcpRequest(callToolRequest);
-
-        // Assert
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        
-        var result = await ParseSseResponse(response);
-        result.TryGetProperty("result", out var resultProp).Should().BeTrue();
-        
-        // Check structuredContent
-        resultProp.TryGetProperty("structuredContent", out var structuredContent).Should().BeTrue();
-        structuredContent.GetProperty("key").GetString().Should().Be("checkout.newAddressForm");
-        structuredContent.GetProperty("description").GetString().Should().NotBeNullOrEmpty();
-    }
-
-    [Fact]
-    public async Task GetFlag_WithInvalidKey_ReturnsError()
-    {
-        // Arrange
-        await InitializeServer();
-
-        var callToolRequest = new
-        {
-            jsonrpc = "2.0",
-            id = 32,
-            method = "tools/call",
-            @params = new
-            {
-                name = "get_flag",
-                arguments = new
-                {
-                    key = "nonexistent.flag"
-                }
-            }
-        };
-
-        // Act
-        var response = await PostMcpRequest(callToolRequest);
-
-        // Assert
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        
-        var result = await ParseSseResponse(response);
-        result.TryGetProperty("result", out var resultProp).Should().BeTrue();
-        resultProp.TryGetProperty("structuredContent", out var structuredContent).Should().BeTrue();
-        
-        var description = structuredContent.GetProperty("description").GetString();
-        description.Should().Contain("not found");
-    }
-
-    [Fact]
-    public async Task FlagStatus_ReturnsStatusInformation()
-    {
-        // Arrange
-        await InitializeServer();
-
-        var callToolRequest = new
-        {
-            jsonrpc = "2.0",
-            id = 33,
-            method = "tools/call",
-            @params = new
-            {
-                name = "flag_status",
-                arguments = new
-                {
-                    key = "pricing.experimentA",
-                    environment = "staging"
-                }
-            }
-        };
-
-        // Act
-        var response = await PostMcpRequest(callToolRequest);
-
-        // Assert
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        
-        var result = await ParseSseResponse(response);
-        result.TryGetProperty("result", out var resultProp).Should().BeTrue();
-        
-        // Check structuredContent
-        resultProp.TryGetProperty("structuredContent", out var structuredContent).Should().BeTrue();
-        structuredContent.GetProperty("key").GetString().Should().Be("pricing.experimentA");
-        structuredContent.GetProperty("environment").GetString().Should().Be("staging");
-    }
-
-    #endregion
-
-    #region Helper Methods
-
-    private async Task InitializeServer()
-    {
-        var initRequest = new
-        {
-            jsonrpc = "2.0",
-            id = 1,
-            method = "initialize",
-            @params = new
-            {
-                protocolVersion = "2025-03-26",
-                capabilities = new { },
-                clientInfo = new
-                {
-                    name = "test-client",
-                    version = "1.0.0"
-                }
-            }
-        };
-
-        var response = await PostMcpRequest(initRequest);
-
-        // Capture the session ID from the response for subsequent requests
-        if (response.Headers.TryGetValues("Mcp-Session-Id", out var sessionValues))
-        {
-            _sessionId = sessionValues.FirstOrDefault();
-        }
-
-        // Send initialized notification
-        var initializedNotification = new
-        {
-            jsonrpc = "2.0",
-            method = "notifications/initialized"
-        };
-        await PostMcpRequest(initializedNotification);
-    }
-
-    private async Task<HttpResponseMessage> PostMcpRequest(object request)
-    {
-        var cancellationToken = TestContext.Current.CancellationToken;
-        var json = JsonSerializer.Serialize(request);
-        var content = new StringContent(json, Encoding.UTF8, "application/json");
-        
-        // MCP Streamable HTTP transport
-        var requestMessage = new HttpRequestMessage(HttpMethod.Post, "/mcp")
-        {
-            Content = content
-        };
-        requestMessage.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
-        requestMessage.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
-        
-        // Include session ID for subsequent requests after initialization
-        if (_sessionId != null)
-        {
-            requestMessage.Headers.Add("Mcp-Session-Id", _sessionId);
-        }
-        
-        var response = await _client.SendAsync(requestMessage, cancellationToken);
-
-        // Capture or update session ID from response
-        if (response.Headers.TryGetValues("Mcp-Session-Id", out var sessionValues))
-        {
-            _sessionId = sessionValues.FirstOrDefault();
-        }
-
-        return response;
-    }
-
-    private static async Task<JsonElement> ParseSseResponse(HttpResponseMessage response)
-    {
-        var content = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
-        
-        // Try JSON first (MCP 1.1.0 Streamable HTTP may return JSON directly)
-        var contentType = response.Content.Headers.ContentType?.MediaType;
-        if (contentType == "application/json")
-        {
-            return JsonSerializer.Deserialize<JsonElement>(content);
-        }
-        
-        // Parse SSE format: "event: message\ndata: {json}\n\n"
-        var lines = content.Split('\n');
-        foreach (var line in lines)
-        {
-            if (line.StartsWith("data: "))
-            {
-                var jsonData = line.Substring(6); // Remove "data: " prefix
-                return JsonSerializer.Deserialize<JsonElement>(jsonData);
-            }
-        }
-        
-        throw new InvalidOperationException($"No data found in response: {content}");
-    }
-
-    #endregion
 }
