@@ -1,106 +1,356 @@
 {
   "services": {
     "reverse-proxy": {
-      "description": "Edge reverse proxy / API gateway routing frontends to backend services",
-      "owners": ["@platform-infra"],
-      "repo": "github.com/fastfood/edge-proxy",
-      "language": "csharp",
-      "dependsOn": ["order-service", "finance-service", "kitchen-service"],
-      "api": [
-        { "method": "POST", "path": "/api/orders" },
-        { "method": "GET",  "path": "/api/orders/{id}" },
-        { "method": "GET",  "path": "/api/orders/{id}/status" },
-        { "method": "POST", "path": "/api/payments" },
-        { "method": "GET",  "path": "/api/payments/{id}" },
-        { "method": "GET",  "path": "/api/kitchen/tickets" },
-        { "method": "PATCH","path": "/api/kitchen/tickets/{id}/status" }
-      ]
-    },
-
-    "frontend-pos": {
-      "description": "Frontend Point of Sales (POS) application used by staff to take orders",
-      "owners": ["@frontend-pos"],
-      "repo": "github.com/fastfood/frontend-pos",
-      "language": "typescript",
-      "dependsOn": ["reverse-proxy"],
+      "description": "Traefik edge proxy for the three frontend hosts (pos.localtest.me, kitchen.localtest.me, orderstatus.localtest.me) in local Docker Compose.",
+      "owners": [
+        "@platform-infra"
+      ],
+      "repo": "../FastFood/src/docker-compose.yml",
+      "language": "yaml",
+      "dependsOn": [
+        "frontend-pos",
+        "frontend-order-status",
+        "frontend-kitchen-monitor"
+      ],
       "api": []
     },
-
+    "frontend-pos": {
+      "description": ".NET 11 and Vue self-service POS; invokes OrderState APIs through Dapr.",
+      "owners": [
+        "@frontend-pos"
+      ],
+      "repo": "../FastFood/src/services/frontendselfservicepos/FrontendSelfServicePos",
+      "language": "csharp/javascript",
+      "dependsOn": [
+        "order-service",
+        "pubsub.rabbitmq",
+        "state.redis"
+      ],
+      "api": [
+        {
+          "method": "GET",
+          "path": "/api/Order/{id}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/Order/createOrder"
+        },
+        {
+          "method": "POST",
+          "path": "/api/Order/addItem/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/Order/removeItem/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/Order/confirmOrder/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/Order/confirmpayment/{orderid}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/Products"
+        },
+        {
+          "method": "GET",
+          "path": "/api/FeatureFlags"
+        }
+      ]
+    },
     "frontend-order-status": {
       "description": "Frontend to display live order status to customers",
-      "owners": ["@frontend-status"],
-      "repo": "github.com/fastfood/frontend-order-status",
-      "language": "typescript",
-      "dependsOn": ["reverse-proxy"],
-      "api": []
+      "owners": [
+        "@frontend-status"
+      ],
+      "repo": "../FastFood/src/services/frontendcustomerorderstatus/FrontendCustomerOrderStatus",
+      "language": "csharp/javascript",
+      "dependsOn": [
+        "order-service",
+        "pubsub.rabbitmq",
+        "state.redis"
+      ],
+      "api": [
+        {
+          "method": "GET",
+          "path": "/api/Order/{id}"
+        }
+      ]
     },
-
     "frontend-kitchen-monitor": {
       "description": "Frontend for kitchen staff to view and update ticket queue",
-      "owners": ["@frontend-kitchen"],
-      "repo": "github.com/fastfood/frontend-kitchen-monitor",
-      "language": "typescript",
-      "dependsOn": ["reverse-proxy"],
-      "api": []
+      "owners": [
+        "@frontend-kitchen"
+      ],
+      "repo": "../FastFood/src/services/frontendkitchenmonitor/FrontendKitchenMonitor",
+      "language": "csharp/javascript",
+      "dependsOn": [
+        "kitchen-service",
+        "pubsub.rabbitmq",
+        "state.redis"
+      ],
+      "api": [
+        {
+          "method": "GET",
+          "path": "/api/KitchenWork/pendingorders"
+        },
+        {
+          "method": "GET",
+          "path": "/api/KitchenWork/pendingorder/{id}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/KitchenWork/pendingitems"
+        },
+        {
+          "method": "POST",
+          "path": "/api/KitchenWork/itemfinished/{id}"
+        }
+      ]
     },
-
     "order-service": {
-      "description": "Order Service (Dapr sidecar) — creates orders, tracks lifecycle, publishes events",
-      "owners": ["@order-team"],
-      "repo": "github.com/fastfood/order-service",
+      "description": ".NET 11 order lifecycle with Dapr state, actor and workflow implementations; pricing and loyalty feature flags.",
+      "owners": [
+        "@order-team"
+      ],
+      "repo": "../FastFood/src/services/order/OrderService",
       "language": "csharp",
-      "dependsOn": ["pubsub.rabbitmq", "state.redis", "finance-service"],
+      "dependsOn": [
+        "finance-service",
+        "order-actors",
+        "pubsub.rabbitmq",
+        "state.redis"
+      ],
       "api": [
-        { "method": "POST", "path": "/orders" },
-        { "method": "GET",  "path": "/orders/{id}" },
-        { "method": "GET",  "path": "/orders/{id}/status" }
+        {
+          "method": "GET",
+          "path": "/api/OrderState/{id}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderState/createOrder"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderState/assignCustomer/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderState/assignInvoiceAddress/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderState/assignDeliveryAddress/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderState/addItem/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderState/removeItem/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderState/confirmOrder/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderState/confirmpayment/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderState/setOrderServed/{orderid}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/OrderActor/{id}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderActor/createOrder"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderActor/assignCustomer/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderActor/assignInvoiceAddress/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderActor/assignDeliveryAddress/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderActor/addItem/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderActor/removeItem/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderActor/confirmOrder/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderActor/confirmpayment/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderActor/setOrderServed/{orderid}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/OrderWorkflow/{id}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderWorkflow/createOrder"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderWorkflow/assignCustomer/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderWorkflow/assignInvoiceAddress/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderWorkflow/assignDeliveryAddress/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderWorkflow/addItem/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderWorkflow/removeItem/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderWorkflow/confirmOrder/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderWorkflow/confirmpayment/{orderid}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderWorkflow/setOrderServed/{orderid}"
+        }
       ]
     },
-
     "finance-service": {
-      "description": "Finance Service (Dapr sidecar) — payment authorization/settlement",
-      "owners": ["@finance-team"],
-      "repo": "github.com/fastfood/finance-service",
+      "description": ".NET 11 finance API for order accounting, customer data and revenue reports backed by SQL Server.",
+      "owners": [
+        "@finance-team"
+      ],
+      "repo": "../FastFood/src/services/finance/FinanceService",
       "language": "csharp",
-      "dependsOn": ["pubsub.rabbitmq", "state.redis"],
+      "dependsOn": [
+        "db.finance"
+      ],
       "api": [
-        { "method": "POST", "path": "/payments" },
-        { "method": "GET",  "path": "/payments/{id}" }
+        {
+          "method": "POST",
+          "path": "/api/OrderFinance/newOrder"
+        },
+        {
+          "method": "POST",
+          "path": "/api/OrderFinance/closeOrder"
+        },
+        {
+          "method": "GET",
+          "path": "/api/OrderFinance/{orderId}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/RevenueReport/ByYear/{year:int=2025}"
+        }
       ]
     },
-
     "kitchen-service": {
-      "description": "Kitchen Service (Dapr sidecar) — ticket queue and preparation status",
-      "owners": ["@kitchen-team"],
-      "repo": "github.com/fastfood/kitchen-service",
+      "description": ".NET 11 kitchen queue and item completion API, Dapr pub/sub and state, and optional automatic prioritization.",
+      "owners": [
+        "@kitchen-team"
+      ],
+      "repo": "../FastFood/src/services/kitchen/KitchenService",
       "language": "csharp",
-      "dependsOn": ["pubsub.rabbitmq", "state.redis"],
+      "dependsOn": [
+        "pubsub.rabbitmq",
+        "state.redis"
+      ],
       "api": [
-        { "method": "GET",   "path": "/tickets" },
-        { "method": "POST",  "path": "/tickets" },
-        { "method": "PATCH", "path": "/tickets/{id}/status" }
+        {
+          "method": "GET",
+          "path": "/api/KitchenWork/pendingorders"
+        },
+        {
+          "method": "GET",
+          "path": "/api/KitchenWork/pendingorder/{id}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/KitchenWork/pendingitems"
+        },
+        {
+          "method": "POST",
+          "path": "/api/KitchenWork/itemfinished/{id}"
+        }
       ]
     },
-
     "pubsub.rabbitmq": {
       "description": "Pub/Sub broker (RabbitMQ) used by Dapr bindings for domain events",
-      "owners": ["@platform-infra"],
-      "repo": "github.com/fastfood/infra-pubsub",
+      "owners": [
+        "@platform-infra"
+      ],
+      "repo": "../FastFood/src/docker-compose.yml",
       "language": "",
       "dependsOn": [],
       "api": []
     },
-
     "state.redis": {
       "description": "State store (Redis) used for order/ticket state via Dapr state APIs",
-      "owners": ["@platform-infra"],
-      "repo": "github.com/fastfood/infra-state",
+      "owners": [
+        "@platform-infra"
+      ],
+      "repo": "../FastFood/src/docker-compose.yml",
       "language": "",
+      "dependsOn": [],
+      "api": []
+    },
+    "order-actors": {
+      "description": "Dapr actor host for the actor-based order lifecycle.",
+      "owners": [
+        "@order-team"
+      ],
+      "repo": "../FastFood/src/services/order/OrderService.Actors",
+      "language": "csharp",
+      "dependsOn": [
+        "finance-service",
+        "pubsub.rabbitmq",
+        "state.redis"
+      ],
+      "api": []
+    },
+    "db.finance": {
+      "description": "SQL Server finance database.",
+      "owners": [
+        "@finance-team"
+      ],
+      "repo": "../FastFood/src/services/finance/FinanceService.Db",
+      "language": "sql",
       "dependsOn": [],
       "api": []
     }
   },
-
   "owners": {
     "@platform-infra": {
       "team": "@platform-infra",

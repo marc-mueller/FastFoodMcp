@@ -1,6 +1,7 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace FastFoodMcpBase.Models;
+namespace FastFoodMcp.Models;
 
 /// <summary>
 /// Root container for feature flags data.
@@ -29,10 +30,10 @@ public class FeatureFlag
     public object? Default { get; set; }
 
     [JsonPropertyName("variants")]
-    public List<object>? Variants { get; set; }
+    public List<JsonElement>? Variants { get; set; }
 
     [JsonPropertyName("environments")]
-    public Dictionary<string, object> Environments { get; set; } = new();
+    public Dictionary<string, JsonElement> Environments { get; set; } = new();
 
     [JsonPropertyName("owners")]
     public List<string> Owners { get; set; } = new();
@@ -89,10 +90,10 @@ public class GetFlagResponse
     public required string Type { get; set; }
 
     [JsonPropertyName("default")]
-    public FlagValue? Default { get; set; }
+    public required FlagValue Default { get; set; }
 
     [JsonPropertyName("variants")]
-    public List<object>? Variants { get; set; }
+    public List<JsonElement>? Variants { get; set; }
 
     [JsonPropertyName("owners")]
     public List<string> Owners { get; set; } = new();
@@ -101,7 +102,7 @@ public class GetFlagResponse
     public string? Description { get; set; }
 
     [JsonPropertyName("environments")]
-    public Dictionary<string, object> Environments { get; set; } = new();
+    public Dictionary<string, JsonElement> Environments { get; set; } = new();
 }
 
 /// <summary>
@@ -128,7 +129,7 @@ public class FlagStatusResponse
     public required string Environment { get; set; }
 
     [JsonPropertyName("value")]
-    public FlagValue? Value { get; set; }
+    public required FlagValue Value { get; set; }
 }
 
 /// <summary>

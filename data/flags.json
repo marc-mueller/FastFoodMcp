@@ -1,31 +1,70 @@
 {
   "flags": [
     {
-      "key": "checkout.newAddressForm",
-      "service": "webapp",
+      "key": "LoyaltyProgram",
+      "service": "order-service",
       "type": "boolean",
       "default": false,
-      "environments": { 
-        "dev": true, 
-        "staging": true, 
-        "prod": false 
-      },
-      "owners": ["@web-checkout"],
-      "description": "New React form for address entry"
+      "environments": {},
+      "owners": [
+        "@order-team"
+      ],
+      "description": "Loyalty discount and POS loyalty UI; also consumed by frontend-pos. Catalog default from appsettings.json; live targeting and environment overrides are not evaluated."
     },
     {
-      "key": "pricing.experimentA",
-      "service": "pricing",
-      "type": "multivariate",
-      "variants": ["control", "v1", "v2"],
-      "default": "control",
-      "environments": { 
-        "dev": "control",
-        "staging": "v1",
-        "prod": "control" 
-      },
-      "owners": ["@pricing-team"],
-      "description": "Pricing experiment with multiple variants"
+      "key": "NewCheckoutExperience",
+      "service": "frontend-pos",
+      "type": "boolean",
+      "default": false,
+      "environments": {},
+      "owners": [
+        "@frontend-pos"
+      ],
+      "description": "Single-page versus multi-step checkout. Catalog default from appsettings.json; live targeting and environment overrides are not evaluated."
+    },
+    {
+      "key": "DarkMode",
+      "service": "frontend-pos",
+      "type": "boolean",
+      "default": false,
+      "environments": {},
+      "owners": [
+        "@frontend-pos"
+      ],
+      "description": "Frontend dark theme. Catalog default from appsettings.json; live targeting and environment overrides are not evaluated."
+    },
+    {
+      "key": "UseWorkflowImplementation",
+      "service": "order-service",
+      "type": "boolean",
+      "default": false,
+      "environments": {},
+      "owners": [
+        "@order-team"
+      ],
+      "description": "Route order events to the workflow implementation. Catalog default from appsettings.json; live targeting and environment overrides are not evaluated."
+    },
+    {
+      "key": "DynamicPricing",
+      "service": "order-service",
+      "type": "boolean",
+      "default": false,
+      "environments": {},
+      "owners": [
+        "@order-team"
+      ],
+      "description": "Context-dependent dynamic pricing. Catalog default from appsettings.json; live targeting and environment overrides are not evaluated."
+    },
+    {
+      "key": "AutoPrioritization",
+      "service": "kitchen-service",
+      "type": "boolean",
+      "default": false,
+      "environments": {},
+      "owners": [
+        "@kitchen-team"
+      ],
+      "description": "Prioritize the kitchen queue by preparation time. Catalog default from appsettings.json; live targeting and environment overrides are not evaluated."
     }
   ]
 }

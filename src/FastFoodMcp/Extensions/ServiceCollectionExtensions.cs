@@ -1,6 +1,5 @@
 using FastFoodMcp.Infra;
 using FastFoodMcp.Models;
-using FastFoodMcpBase.Models;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 

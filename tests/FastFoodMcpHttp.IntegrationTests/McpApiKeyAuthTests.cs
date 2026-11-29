@@ -66,7 +66,7 @@ public class McpApiKeyAuthTests : IClassFixture<FastFoodMcpAuthFactory>
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        var result = await ParseSseResponse(response);
+        var result = await McpRequests.ReadAsync(response);
         result.TryGetProperty("result", out var resultProp).Should().BeTrue();
 
         var serverInfo = resultProp.GetProperty("serverInfo");
@@ -90,20 +90,4 @@ public class McpApiKeyAuthTests : IClassFixture<FastFoodMcpAuthFactory>
         return await client.SendAsync(requestMessage, cancellationToken);
     }
 
-    private static async Task<JsonElement> ParseSseResponse(HttpResponseMessage response)
-    {
-        var content = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
-
-        var lines = content.Split('\n');
-        foreach (var line in lines)
-        {
-            if (line.StartsWith("data: "))
-            {
-                var jsonData = line.Substring(6);
-                return JsonSerializer.Deserialize<JsonElement>(jsonData);
-            }
-        }
-
-        throw new InvalidOperationException($"No data found in SSE response: {content}");
-    }
 }

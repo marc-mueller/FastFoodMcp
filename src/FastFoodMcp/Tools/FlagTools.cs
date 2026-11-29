@@ -1,9 +1,8 @@
 using System.ComponentModel;
 using System.Text.Json;
 using FastFoodMcp.Infra;
-using FastFoodMcpBase.Models;
+using FastFoodMcp.Models;
 using Microsoft.Extensions.Logging;
-using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
 namespace FastFoodMcp.Tools;
@@ -26,7 +25,7 @@ public class FlagTools
     /// <summary>
     /// Lists all feature flags, optionally filtered by service.
     /// </summary>
-    [McpServerTool(UseStructuredContent = true), Description("List feature flags, optionally scoped to a service")]
+    [McpServerTool(Name = "list_flags", UseStructuredContent = true, ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false), Description("List catalog feature flags, optionally filtered by their primary service")]
     public List<FlagListItem> ListFlags(
         [Description("Optional service name to filter flags by")] string? service = null)
     {
@@ -48,17 +47,18 @@ public class FlagTools
                 Service = f.Service,
                 Type = f.Type
             })
-            .OrderBy(f => f.Key)
+            .OrderBy(f => f.Key, StringComparer.Ordinal)
             .ToList();
     }
 
     /// <summary>
     /// Gets full details of a specific feature flag.
     /// </summary>
-    [McpServerTool(UseStructuredContent = true), Description("Get full flag definition")]
+    [McpServerTool(Name = "get_flag", UseStructuredContent = true, ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false), Description("Get a catalog flag definition; live targeting rules are not evaluated")]
     public GetFlagResponse GetFlag(
         [Description("The unique key/identifier of the feature flag")] string key)
     {
+        ToolErrors.RequireText(key, nameof(key));
         _logger.LogInformation("GetFlag called for: {Key}", key);
 
         var flags = _flagStore.Data.Flags;
@@ -67,30 +67,7 @@ public class FlagTools
 
         if (flag == null)
         {
-            // Provide suggestions
-            var suggestions = FuzzyMatcher.FindTopMatches(
-                key,
-                flags,
-                f => f.Key,
-                topN: 3
-            );
-
-            var suggestionText = suggestions.Any()
-                ? $" Did you mean: {string.Join(", ", suggestions.Select(s => s.Item.Key))}?"
-                : "";
-
-            _logger.LogWarning("Flag not found: {Key}", key);
-            return new GetFlagResponse
-            {
-                Key = key,
-                Service = null,
-                Type = "boolean",
-                Default = CreateFlagValue(false),
-                Variants = null,
-                Owners = new List<string>(),
-                Description = $"Feature flag '{key}' not found.{suggestionText}",
-                Environments = new Dictionary<string, object>()
-            };
+            throw ToolErrors.NotFound("Feature flag", key, flags.Select(flag => flag.Key));
         }
 
         return new GetFlagResponse
@@ -109,11 +86,13 @@ public class FlagTools
     /// <summary>
     /// Resolves the value of a feature flag in a specific environment.
     /// </summary>
-    [McpServerTool(UseStructuredContent = true), Description("Resolve a flag's value in an environment")]
+    [McpServerTool(Name = "flag_status", UseStructuredContent = true, ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false), Description("Resolve a catalog flag value for an environment, falling back to its default; not a live feature evaluation")]
     public FlagStatusResponse FlagStatus(
         [Description("The unique key/identifier of the feature flag")] string key,
         [Description("The environment name (e.g., 'dev', 'staging', 'prod')")] string environment)
     {
+        ToolErrors.RequireText(key, nameof(key));
+        ToolErrors.RequireText(environment, nameof(environment));
         _logger.LogInformation("FlagStatus called for: {Key} in {Environment}", 
             key, environment);
 
@@ -123,25 +102,7 @@ public class FlagTools
 
         if (flag == null)
         {
-            // Provide suggestions
-            var suggestions = FuzzyMatcher.FindTopMatches(
-                key,
-                flags,
-                f => f.Key,
-                topN: 3
-            );
-
-            var suggestionText = suggestions.Any()
-                ? $" Did you mean: {string.Join(", ", suggestions.Select(s => s.Item.Key))}?"
-                : "";
-
-            _logger.LogWarning("Flag not found: {Key}", key);
-            return new FlagStatusResponse
-            {
-                Key = key,
-                Environment = environment,
-                Value = CreateFlagValue($"Feature flag '{key}' not found.{suggestionText}")
-            };
+            throw ToolErrors.NotFound("Feature flag", key, flags.Select(flag => flag.Key));
         }
 
         // Normalize environment name
@@ -182,6 +143,19 @@ public class FlagTools
 
     private static FlagValue CreateFlagValue(object? value)
     {
+        // Values deserialized into object are JsonElements, including booleans and strings.
+        if (value is JsonElement element)
+        {
+            value = element.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                JsonValueKind.String => element.GetString(),
+                JsonValueKind.Null => null,
+                _ => value
+            };
+        }
+
         return value switch
         {
             bool booleanValue => new FlagValue

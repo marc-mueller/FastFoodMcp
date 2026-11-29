@@ -1,8 +1,9 @@
 using FastFoodMcp.Extensions;
-using FastFoodMcp.Tools;
 using FastFoodMcpHttp.Options;
-using Microsoft.AspNetCore.Http;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Extensions.Options;
+using ModelContextProtocol.AspNetCore;
 using ModelContextProtocol.Protocol;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -14,19 +15,22 @@ builder.Logging.AddDebug();
 
 // Add Json Stores as data sources for the MCP tools.
 builder.Services.AddJsonStores();
-builder.Services.Configure<ApiKeyOptions>(
-    builder.Configuration.GetSection("FastFoodMcp:Auth:ApiKey"));
+builder.Services.AddOptions<ApiKeyOptions>()
+    .BindConfiguration("FastFoodMcp:Auth:ApiKey")
+    .Validate(options => !options.Enabled || !string.IsNullOrWhiteSpace(options.Key),
+        "An API key must be configured when API key authentication is enabled.")
+    .Validate(options => !string.IsNullOrWhiteSpace(options.HeaderName),
+        "The API key header name must not be empty.")
+    .ValidateOnStart();
+var allowedOrigins = builder.Configuration.GetSection("FastFoodMcp:AllowedOrigins").Get<string[]>() ?? [];
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("Inspector", policy =>
     {
         policy
-            .WithOrigins(
-                "http://localhost:6274",
-                "http://127.0.0.1:6274")
-            .AllowAnyMethod()
-            .AllowAnyHeader()
-            .WithExposedHeaders("Mcp-Session-Id");
+            .WithOrigins(allowedOrigins)
+            .WithMethods("POST")
+            .AllowAnyHeader();
     });
 });
 
@@ -39,18 +43,12 @@ builder.Services.AddMcpServer(options =>
         Version = "0.1.0"
     };
 })
-.WithHttpTransport()
-.WithToolsFromAssembly(typeof(ErrorTools).Assembly);
+.WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless)
+.WithFastFoodTools();
 
 var app = builder.Build();
 var apiKeyOptionsAccessor = app.Services.GetRequiredService<IOptionsMonitor<ApiKeyOptions>>();
 app.UseCors("Inspector");
-
-// Configure HTTP request pipeline
-if (!app.Environment.IsDevelopment())
-{
-    app.UseHttpsRedirection();
-}
 
 app.UseWhen(
     context => context.Request.Path.StartsWithSegments("/mcp"),
@@ -58,6 +56,14 @@ app.UseWhen(
     {
         branch.Use(async (context, next) =>
         {
+            // CORS alone doesn't reject requests from untrusted browser origins.
+            if (context.Request.Headers.TryGetValue("Origin", out var origin) &&
+                (origin.Count != 1 || !allowedOrigins.Contains(origin[0], StringComparer.OrdinalIgnoreCase)))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+
             if (HttpMethods.IsOptions(context.Request.Method))
             {
                 await next();
@@ -86,7 +92,10 @@ app.UseWhen(
             }
 
             if (!context.Request.Headers.TryGetValue(apiKeyHeaderName, out var providedKey) ||
-                !string.Equals(providedKey.ToString(), apiKeyOptions.Key, StringComparison.Ordinal))
+                providedKey.Count != 1 ||
+                !CryptographicOperations.FixedTimeEquals(
+                    SHA256.HashData(Encoding.UTF8.GetBytes(providedKey.ToString())),
+                    SHA256.HashData(Encoding.UTF8.GetBytes(apiKeyOptions.Key))))
             {
                 context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                 await context.Response.WriteAsJsonAsync(new
@@ -100,7 +109,8 @@ app.UseWhen(
         });
     });
 
-// For production, replace this with AddAuthentication().AddOpenIdConnect(...) and RequireAuthorization().
+// For remote deployments, terminate TLS and use OAuth bearer-token validation plus
+// MCP protected-resource metadata. Interactive OpenID Connect login is not API authentication.
 
 // Map MCP endpoints (uses "/mcp" route)
 app.MapMcp("/mcp");
@@ -114,20 +124,8 @@ app.MapGet("/health", () => Results.Ok(new
     timestamp = DateTime.UtcNow
 }));
 
-var serverUrl = app.Configuration["ASPNETCORE_URLS"] ?? "http://localhost:5000";
-Console.WriteLine($"Starting FastFood MCP Server at {serverUrl}");
-Console.WriteLine($"MCP endpoint: {serverUrl}/mcp");
-Console.WriteLine($"Health check: {serverUrl}/health");
-if (apiKeyOptionsAccessor.CurrentValue.Enabled)
-{
-    var apiKeyHeaderName = string.IsNullOrWhiteSpace(apiKeyOptionsAccessor.CurrentValue.HeaderName)
-        ? "X-API-Key"
-        : apiKeyOptionsAccessor.CurrentValue.HeaderName;
-    Console.WriteLine($"API key auth enabled (header: {apiKeyHeaderName})");
-}
-Console.WriteLine("Press Ctrl+C to stop the server");
-
-app.Run();
+app.Logger.LogInformation("FastFood MCP: stateless Streamable HTTP at /mcp; health check at /health");
+await app.RunAsync();
 
 // Make Program class accessible for integration tests
 public partial class Program { }
